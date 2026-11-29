@@ -69,3 +69,5 @@ release's published `gpui-fast-macos/Cargo.toml` (in `~/.cargo/registry/src/*/`)
 `faim/gpui-fast-macos/Cargo.toml` and make the four changes above again. Check that the
 published `src/` still matches `crates/gpui_macos/src` at the release tag apart from
 licence headers.
+
+`script/upstream-allowlist` ends with one line for each of the four `gpui_macos` files the ports change. gpui-fast's CI runs `script/check-upstream` first, which allows a file imported from zed only small hooks into `fast/` modules, and its Rustfmt and Clippy steps run only once that passes. The ports change those files in place, so without the lines the check fails and the lint steps never run. Keep the lines when rebasing; a file a later port changes gets its own. `faim-0.1.17` never ran this CI, which runs only on pull requests and pushes to `main`.
