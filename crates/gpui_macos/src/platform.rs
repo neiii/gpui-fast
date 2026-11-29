@@ -539,7 +539,9 @@ impl Platform for MacPlatform {
         }
 
         unsafe {
+            crate::launch_trace::phase("sharedApplication_begin");
             let app: *mut AnyObject = msg_send![APP_CLASS, sharedApplication];
+            crate::launch_trace::phase("sharedApplication_end");
             // An accessory app must not register in the Dock during launch, so its
             // policy has to precede the run loop. `Regular` is applied in
             // `did_finish_launching` instead: setting it this early leaves the menu
@@ -563,6 +565,29 @@ impl Platform for MacPlatform {
                 .load_ptr::<*mut c_void>(&*app_delegate)
                 .write(self_ptr);
 
+            // Finish launching now and run the app's callback directly. Left
+            // to `run`, AppKit sends `applicationDidFinishLaunching:` only
+            // once LaunchServices' open-application Apple Event has arrived,
+            // which is ~35ms of idle main thread between `finishLaunching`
+            // and the first window on an M4. `run` skips `finishLaunching`
+            // when it has already happened; the delegate's
+            // `did_finish_launching` still installs its observers when the
+            // event lands, and finds no callback left to run.
+            // Its own pool: the one around `run` drains only when `run`
+            // returns, and anything autoreleased here, a window the callback
+            // opens included, would stay retained until the app quits.
+            autoreleasepool(|_| {
+                crate::launch_trace::phase("finishLaunching_begin");
+                let _: () = msg_send![app, finishLaunching];
+                crate::launch_trace::phase("finishLaunching_end");
+                let callback = self.0.lock().finish_launching.take();
+                if let Some(callback) = callback {
+                    crate::launch_trace::phase("app_callback_begin");
+                    callback();
+                    crate::launch_trace::phase("app_callback_end");
+                    crate::window::show_initial_windows();
+                }
+            });
             autoreleasepool(|_| {
                 let _: () = msg_send![app, run];
             });
@@ -1391,7 +1416,10 @@ extern "C-unwind" fn did_finish_launching(this: &AnyObject, _: Sel, _: *mut AnyO
             state.finish_launching.take()
         };
         if let Some(callback) = callback {
+            crate::launch_trace::phase("app_callback_begin");
             callback();
+            crate::launch_trace::phase("app_callback_end");
+            crate::window::show_initial_windows();
         }
     }
 }

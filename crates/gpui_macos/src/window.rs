@@ -68,9 +68,9 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc, Once,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 mod native_views;
@@ -78,6 +78,26 @@ mod native_views;
 pub(crate) const WINDOW_STATE_IVAR: &CStr = c"windowState";
 
 static RESTORES_WORKSPACE_AT_LAUNCH_DEFAULT: Once = Once::new();
+
+/// Numbers the temporary directories drops are written into.
+static DROP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// What a window accepts dropped, besides Finder's legacy file list: browser
+/// image drags advertise URL and image types, while Finder search may advertise a
+/// file URL instead of the list. `public.png` and `public.tiff` are
+/// `NSPasteboardTypePNG` and `NSPasteboardTypeTIFF`.
+///
+/// File promises aren't accepted. gpui takes a drag's paths when it enters the
+/// window, and a promise would have to be fulfilled then, on every hover.
+const DRAG_TYPES: [&str; 4] = ["public.file-url", "public.url", "public.tiff", "public.png"];
+
+/// Image data a drag carries, written to `path` only when it's dropped.
+struct PendingDropImage {
+    /// The pasteboard type holding the image.
+    pasteboard_type: &'static str,
+    /// Where the image will be written, which gpui already holds as the drag's path.
+    path: PathBuf,
+}
 
 static mut WINDOW_CLASS: *const AnyClass = ptr::null();
 static mut PANEL_CLASS: *const AnyClass = ptr::null();
@@ -662,6 +682,11 @@ pub(crate) struct MacWindowState {
     pub(crate) foreground_executor: ForegroundExecutor,
     background_executor: BackgroundExecutor,
     pub(crate) native_window: *mut AnyObject,
+    /// The image the drag over this window carries, until it's dropped or leaves.
+    pending_drop_image: Option<PendingDropImage>,
+    /// Held hidden by `defer_initial_window_show` until the launch callback
+    /// returns; `show_initial_windows` orders it and draws its first frame.
+    initial_show_pending: bool,
     pub(crate) native_view: NonNull<AnyObject>,
     pub(crate) fast_composition: crate::fast::composition::MacComposition,
     blurred_view: Option<*mut AnyObject>,
@@ -884,6 +909,9 @@ impl MacWindowState {
     /// `window_state` is the handle this state lives in; a Metal link holds it
     /// weakly to deliver frames.
     pub(crate) fn start_display_link(&mut self, window_state: &Rc<Mutex<MacWindowState>>) {
+        if self.initial_show_pending {
+            return;
+        }
         self.stop_display_link();
         if !self
             .native_window()
@@ -1038,6 +1066,93 @@ pub(crate) struct MacWindow(
     Option<Rc<MetalFrames>>,
 );
 
+thread_local! {
+    static DEFER_INITIAL_SHOW: Cell<bool> = const { Cell::new(false) };
+    /// Set once the launch callback has returned, when nothing would show a
+    /// deferred window any more.
+    static LAUNCHED: Cell<bool> = const { Cell::new(false) };
+    static INITIAL_WINDOWS: std::cell::RefCell<Vec<(Weak<Mutex<MacWindowState>>, bool)>> =
+        Default::default();
+}
+
+/// Opt in during the application launch callback, before opening the first
+/// window. GPUI's callback must return (releasing its App borrow) before the
+/// fork orders and requests presentation of the synchronously built scene.
+/// Untabbed normal windows only; hidden/popup/tabbed-window behavior is unchanged.
+/// Called after the launch callback has returned, it does nothing: only the launch
+/// path shows deferred windows, so a window deferred later would stay hidden.
+pub fn defer_initial_window_show() {
+    assert!(
+        crate::main_thread_marker().is_some(),
+        "initial show requires main thread"
+    );
+    if !LAUNCHED.with(Cell::get) {
+        DEFER_INITIAL_SHOW.with(|defer| defer.set(true));
+    }
+}
+
+/// Orders each window `defer_initial_window_show` held back and draws its first
+/// frame in the same `CATransaction`, so the window never appears empty.
+pub(crate) fn show_initial_windows() {
+    LAUNCHED.with(|launched| launched.set(true));
+    DEFER_INITIAL_SHOW.with(|defer| defer.set(false));
+    let windows = INITIAL_WINDOWS.with(|windows| mem::take(&mut *windows.borrow_mut()));
+    for (window, focus) in windows {
+        let Some(state) = window.upgrade() else {
+            continue;
+        };
+        let (native, callback) = {
+            let mut lock = state.lock();
+            if lock.closed.load(Ordering::Acquire) {
+                continue;
+            }
+            // The first frame presents with the transaction that orders the
+            // window, as `displayLayer:` frames do.
+            crate::fast::composition::set_presents_with_transaction(&mut lock, true);
+            (lock.native_window, lock.request_frame_callback.take())
+        };
+        // Own exactly this transaction. Never commit AppKit's implicit one.
+        // No state lock or App borrow may be held across AppKit callbacks.
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), begin];
+            crate::launch_trace::phase("initial_transaction_begin");
+            crate::launch_trace::phase("orderFront_begin");
+            if focus {
+                let _: () = msg_send![native, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+            } else {
+                let _: () = msg_send![native, orderFront: ptr::null_mut::<AnyObject>()];
+            }
+            crate::launch_trace::phase("orderFront_end");
+        }
+        if let Some(mut callback) = callback {
+            callback(RequestFrameOptions::default());
+            state.lock().request_frame_callback = Some(callback);
+        }
+        state.lock().initial_show_pending = false;
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), commit];
+        }
+        crate::launch_trace::phase("initial_transaction_end");
+        let executor = {
+            let mut lock = state.lock();
+            crate::fast::composition::set_presents_with_transaction(&mut lock, false);
+            lock.foreground_executor.clone()
+        };
+        // The display link starts on the next main-thread turn. The state is
+        // an `Rc`, so it goes through the window's executor, not `DispatchQueue`.
+        executor
+            .spawn(async move {
+                if let Some(state) = window.upgrade() {
+                    let mut lock = state.lock();
+                    if !lock.closed.load(Ordering::Acquire) {
+                        lock.start_display_link(&state);
+                    }
+                }
+            })
+            .detach();
+    }
+}
+
 impl MacWindow {
     pub fn open(
         handle: AnyWindowHandle,
@@ -1066,6 +1181,10 @@ impl MacWindow {
         let fast_renderer_context = renderer_context.clone();
         autoreleasepool(|_| unsafe {
             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
+            let initial_show_pending = show
+                && kind == WindowKind::Normal
+                && tabbing_identifier.is_none()
+                && DEFER_INITIAL_SHOW.with(Cell::get);
             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
             if allows_automatic_window_tabbing {
                 let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
@@ -1137,6 +1256,7 @@ impl MacWindow {
                 ),
             );
 
+            crate::launch_trace::phase("NSWindow_init_begin");
             let native_window: *mut AnyObject = msg_send![
                 native_window,
                 initWithContentRect: window_rect,
@@ -1145,15 +1265,18 @@ impl MacWindow {
                 defer: Bool::NO,
                 screen: target_screen.as_deref()
             ];
+            crate::launch_trace::phase("NSWindow_init_end");
             assert!(!native_window.is_null());
+            let drag_types = DRAG_TYPES.map(NSString::from_str);
             #[expect(
                 deprecated,
                 reason = "File-drop decoding expects a property-list array of paths; replacing NSFilenamesPboardType requires migrating both registration and decoding to file URLs"
             )]
+            let mut registered: Vec<&NSString> = vec![NSFilenamesPboardType];
+            registered.extend(drag_types.iter().map(|drag_type| &**drag_type));
             let () = msg_send![
                 native_window,
-                registerForDraggedTypes:
-                    &*NSArray::from_slice(&[NSFilenamesPboardType])
+                registerForDraggedTypes: &*NSArray::from_slice(&registered)
             ];
             let () = msg_send![
                 native_window,
@@ -1172,6 +1295,8 @@ impl MacWindow {
                 foreground_executor,
                 background_executor,
                 native_window,
+                pending_drop_image: None,
+                initial_show_pending,
                 native_view: NonNull::new_unchecked(native_view),
                 fast_composition: crate::fast::composition::MacComposition::new(
                     fast_renderer_context,
@@ -1374,11 +1499,18 @@ impl MacWindow {
                 }
             }
 
-            if focus && show {
-                let _: () =
-                    msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
-            } else if show {
-                let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
+            if initial_show_pending {
+                INITIAL_WINDOWS.with(|windows| {
+                    windows.borrow_mut().push((Rc::downgrade(&window.0), focus));
+                });
+            } else {
+                crate::launch_trace::phase("orderFront_begin");
+                if focus && show {
+                    let _: () = msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+                } else if show {
+                    let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
+                }
+                crate::launch_trace::phase("orderFront_end");
             }
 
             // Set the initial position of the window to the specified origin.
@@ -1463,6 +1595,8 @@ impl MacWindow {
 impl Drop for MacWindow {
     fn drop(&mut self) {
         let mut this = self.0.lock();
+        // Invalidate deferred launch work before the asynchronous native close.
+        this.closed.store(true, Ordering::Release);
         // `accesskit_macos::SubclassingAdapter::for_window` strong-retains the
         // window's content view, and that content view keeps the `GPUIView` it
         // hosts alive. Together with the `Rc<Mutex<MacWindowState>>` parked in
@@ -2192,6 +2326,7 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw(&self, scene: &gpui::Scene) {
+        let _trace = first_present_span();
         let mut this = self.0.lock();
         let native_view_layout = native_views::plan_layout(&this, scene);
         native_views::update_background(&mut this, scene);
@@ -2199,6 +2334,11 @@ impl PlatformWindow for MacWindow {
         this.renderer.draw(scene);
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
+        // Metal's presented handler lives in gpui_apple, which this fork leaves
+        // alone. Count this draw as a committed drawable so the 250 ms /
+        // three-draw safety can release `on_first_present` without claiming
+        // scanout.
+        crate::launch_trace::drawable_committed();
     }
 
     unsafe fn attach_native_view(
@@ -2231,7 +2371,11 @@ impl PlatformWindow for MacWindow {
     }
 
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
-        crate::fast::composition::draw_composed(&self.0, scene)
+        // gpui-fast's composition path presents the window too, so it counts
+        // the same way `draw` does.
+        let _trace = first_present_span();
+        crate::fast::composition::draw_composed(&self.0, scene);
+        crate::launch_trace::drawable_committed();
     }
 
     fn enable_window_composition(&self) -> anyhow::Result<()> {
@@ -2670,6 +2814,14 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
         msg_send![window, isKindOfClass: WINDOW_CLASS]
             || msg_send![window, isKindOfClass: PANEL_CLASS]
     }
+}
+
+/// Traces the process's first window present, whichever draw path it takes.
+fn first_present_span() -> Option<crate::launch_trace::Span> {
+    static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    FIRST
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+        .then(|| crate::launch_trace::Span::new("first_Window_present"))
 }
 
 pub(crate) unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
@@ -3602,6 +3754,9 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    if lock.initial_show_pending {
+        return;
+    }
     if let Some(mut callback) = lock.request_frame_callback.take() {
         crate::fast::composition::set_presents_with_transaction(&mut lock, true);
         lock.stop_display_link();
@@ -3923,7 +4078,9 @@ extern "C" fn dragging_entered(
     let is_source_window = is_drag_from_this_window(this, dragging_info);
     let window_state = unsafe { get_window_state(this) };
     let position = drag_event_position(&window_state, dragging_info);
-    let paths = external_paths_from_event(dragging_info);
+    let drag = external_paths_from_event(dragging_info);
+    let (paths, image) = drag.map_or((None, None), |drag| (Some(drag.paths), drag.image));
+    window_state.lock().pending_drop_image = image;
     if let Some(event) = paths.map(|paths| FileDropEvent::Entered { position, paths })
         && send_file_drop_event(window_state, event)
     {
@@ -3956,6 +4113,7 @@ extern "C" fn dragging_updated(
 
 extern "C" fn dragging_exited(this: &AnyObject, _: Sel, _: *mut AnyObject) {
     let window_state = unsafe { get_window_state(this) };
+    window_state.lock().pending_drop_image = None;
     send_file_drop_event(window_state, FileDropEvent::Exited);
 }
 
@@ -3966,30 +4124,147 @@ extern "C" fn perform_drag_operation(
 ) -> Bool {
     let window_state = unsafe { get_window_state(this) };
     let position = drag_event_position(&window_state, dragging_info);
+    let image = window_state.lock().pending_drop_image.take();
+    if let Some(image) = image
+        && !write_drop_image(dragging_info, &image)
+    {
+        // The path gpui holds names nothing, so the drop doesn't happen.
+        send_file_drop_event(window_state, FileDropEvent::Exited);
+        return Bool::NO;
+    }
     send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
 }
 
-fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<ExternalPaths> {
-    let mut paths = SmallVec::new();
+/// The paths a drag gives gpui, and the image to write when it's dropped.
+struct DragPaths {
+    paths: ExternalPaths,
+    image: Option<PendingDropImage>,
+}
+
+/// What a drag carries, read without writing anything: an image drag gets the path
+/// its data will be written to, by `write_drop_image`, when it's dropped.
+fn external_paths_from_event(dragging_info: *mut AnyObject) -> Option<DragPaths> {
     let pasteboard: *mut AnyObject = unsafe { msg_send![dragging_info, draggingPasteboard] };
     if pasteboard.is_null() {
         return None;
     }
+    let paths_only = |paths| {
+        Some(DragPaths {
+            paths: ExternalPaths(paths),
+            image: None,
+        })
+    };
+
+    // Keep the legacy Finder representation first. It can contain several paths,
+    // unlike the scalar UTI representations used by browser drags.
     #[expect(
         deprecated,
         reason = "File-drop decoding expects a property-list array of paths; replacing NSFilenamesPboardType requires migrating both registration and decoding to file URLs"
     )]
     let filenames: *mut NSArray<NSString> =
         unsafe { msg_send![pasteboard, propertyListForType: NSFilenamesPboardType] };
-    let filenames = unsafe { filenames.as_ref() }?;
-    for file in filenames {
-        let path = unsafe {
-            let f = file.UTF8String();
-            CStr::from_ptr(f).to_string_lossy().into_owned()
-        };
-        paths.push(PathBuf::from(path))
+    if let Some(filenames) = unsafe { filenames.as_ref() } {
+        let paths: SmallVec<[PathBuf; 2]> = filenames
+            .iter()
+            .map(|file| PathBuf::from(file.to_string()))
+            .collect();
+        if !paths.is_empty() {
+            return paths_only(paths);
+        }
     }
-    Some(ExternalPaths(paths))
+
+    if let Some(path) = pasteboard_string(pasteboard, "public.file-url")
+        .and_then(|file_url| file_url_path(&file_url))
+    {
+        return paths_only(SmallVec::from_elem(path, 1));
+    }
+
+    // Pass a web URL through ExternalPaths as an opaque value; the app recognises it.
+    if let Some(url) = pasteboard_string(pasteboard, "public.url")
+        && (url.starts_with("http://") || url.starts_with("https://"))
+    {
+        return paths_only(SmallVec::from_elem(PathBuf::from(url), 1));
+    }
+
+    for (pasteboard_type, extension) in [("public.png", "png"), ("public.tiff", "tiff")] {
+        if pasteboard_has_type(pasteboard, pasteboard_type) {
+            let path = unique_drop_directory().join(format!("image.{extension}"));
+            return Some(DragPaths {
+                paths: ExternalPaths(SmallVec::from_elem(path.clone(), 1)),
+                image: Some(PendingDropImage {
+                    pasteboard_type,
+                    path,
+                }),
+            });
+        }
+    }
+
+    None
+}
+
+/// Writes a dropped image's data to the path gpui was given when the drag entered.
+/// Returns whether the file is there: the data may be empty, over 512 MiB, or gone.
+fn write_drop_image(dragging_info: *mut AnyObject, image: &PendingDropImage) -> bool {
+    let pasteboard: *mut AnyObject = unsafe { msg_send![dragging_info, draggingPasteboard] };
+    if pasteboard.is_null() {
+        return false;
+    }
+    let pasteboard_type = NSString::from_str(image.pasteboard_type);
+    let data: *mut AnyObject = unsafe { msg_send![pasteboard, dataForType: &*pasteboard_type] };
+    if data.is_null() {
+        return false;
+    }
+    let length: NSUInteger = unsafe { msg_send![data, length] };
+    let bytes: *const c_void = unsafe { msg_send![data, bytes] };
+    if length == 0 || length > 512 * 1024 * 1024 || bytes.is_null() {
+        return false;
+    }
+    let Some(directory) = image.path.parent() else {
+        return false;
+    };
+    // SAFETY: `bytes` points at `length` bytes the pasteboard's data object owns,
+    // and the data object outlives this call.
+    let contents = unsafe { std::slice::from_raw_parts(bytes.cast::<u8>(), length) };
+    std::fs::create_dir_all(directory).is_ok() && std::fs::write(&image.path, contents).is_ok()
+}
+
+/// The path a `file://` URL names.
+fn file_url_path(file_url: &str) -> Option<PathBuf> {
+    let file_url = NSString::from_str(file_url);
+    let url: *mut AnyObject = unsafe { msg_send![class!(NSURL), URLWithString: &*file_url] };
+    if url.is_null() {
+        return None;
+    }
+    let path: *mut NSString = unsafe { msg_send![url, path] };
+    unsafe { path.as_ref() }.map(|path| PathBuf::from(path.to_string()))
+}
+
+fn pasteboard_string(pasteboard: *mut AnyObject, pasteboard_type: &str) -> Option<String> {
+    let pasteboard_type = NSString::from_str(pasteboard_type);
+    let value: *mut NSString = unsafe { msg_send![pasteboard, stringForType: &*pasteboard_type] };
+    unsafe { value.as_ref() }.map(ToString::to_string)
+}
+
+fn pasteboard_has_type(pasteboard: *mut AnyObject, pasteboard_type: &str) -> bool {
+    let types: *mut AnyObject = unsafe { msg_send![pasteboard, types] };
+    if types.is_null() {
+        return false;
+    }
+    let pasteboard_type = NSString::from_str(pasteboard_type);
+    let contains: Bool = unsafe { msg_send![types, containsObject: &*pasteboard_type] };
+    contains.as_bool()
+}
+
+fn unique_drop_directory() -> PathBuf {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "gpui-drop-{}-{timestamp}-{}",
+        std::process::id(),
+        DROP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
 extern "C" fn conclude_drag_operation(this: &AnyObject, _: Sel, _: *mut AnyObject) {
