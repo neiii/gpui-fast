@@ -34,3 +34,9 @@ crates/gpui_linux/src/linux/x11/client.rs added=49 # existing overlay input hook
 crates/gpui_apple/src/text_system.rs hunk=13 added=79 removed=43 # CoreText synthetic italic hooks preserve the font matrix for shaping and drawing and map fallback runs to styled ids; load_family no longer skips a font without an 'm' glyph (the system's Arial Hebrew, Geeza Pro and Apple Color Emoji among them): upstream's guard block, which protected callers of em metrics in Zed's editor, is removed whole
 
 crates/gpui_windows/src/platform.rs added=41 # Platform hub: deferred-event dispatch and timer hooks alongside existing headless, device recovery and frame scheduling hooks; logic remains in fast/.
+
+# FAIM's branch (neiii/gpui-fast faim-*): NativeGPUI's launch, first-frame and drag patches, ported onto gpui_macos in place for neiii/faim-http, as PATCHES.md lists them. They are a fork's patches, not gpui-fast changes, and go nowhere upstream.
+crates/gpui_macos/src/window.rs any # FAIM: NativeGPUI 0001, 0004 and 0005 ports (PATCHES.md)
+crates/gpui_macos/src/platform.rs any # FAIM: NativeGPUI 0003, 0004, 0005 and 0007 ports (PATCHES.md)
+crates/gpui_macos/src/gpui_macos.rs any # FAIM: the launch trace module and the exports of NativeGPUI 0004 and 0005 (PATCHES.md)
+crates/gpui_macos/src/launch_trace.rs any # FAIM: the opt-in launch trace (NativeGPUI 0004, PATCHES.md)
