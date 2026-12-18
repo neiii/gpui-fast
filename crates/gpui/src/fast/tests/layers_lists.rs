@@ -5379,4 +5379,22 @@ mod row_views {
             0
         );
     }
+
+    /// A row's view notified alone, at rest, renders that row alone: not the
+    /// view holding the list, nor the other rows.
+    #[crate::test]
+    fn a_row_view_notified_at_rest_renders_that_row_alone(cx: &mut TestAppContext) {
+        let (handle, rows, pages) = page(cx);
+        let row = handle
+            .update(cx, |page, _, _| page.slots[2].view.clone())
+            .unwrap();
+        rows.take();
+        pages.set(0);
+        for step in 0..3 {
+            row.update(cx, |_, cx| cx.notify());
+            draw(cx, handle.into());
+            assert_eq!(rendered(&rows, 0..1000), [2], "step {step}");
+            assert_eq!(pages.take(), 0, "step {step}");
+        }
+    }
 }
