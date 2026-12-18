@@ -683,6 +683,32 @@ pub(crate) fn changed(
                 .any(|entity| Some(*entity) != owner && notified.contains(entity)))
 }
 
+/// Whether `dependencies`, read by a row of a list, changed since they were
+/// recorded, as [`changed`] tells it, but for the entities notified since
+/// the last frame that changed before they were read: a list handing a
+/// row's view what it draws notifies the view's model as it renders the
+/// row, while the frame draws, and the view reads it after.
+pub(crate) fn row_changed(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+) -> bool {
+    let trimmed = without_scroll_state(dependencies, source);
+    let dependencies = trimmed.as_ref().unwrap_or(dependencies);
+    let notified = &window.retained_state.notified_entities;
+    let owner = owner(window).and_then(crate::fast::splice::view_entity);
+    let log = &cx.entities.access_log;
+    cx.dependencies_changed(dependencies, window.inside_notified_view())
+        || offset_read_changed(window, dependencies)
+        || (!notified.is_empty()
+            && dependencies.entities.iter().any(|entity| {
+                Some(*entity) != owner
+                    && notified.contains(entity)
+                    && !log.changed_by(*entity, dependencies.updates)
+            }))
+}
+
 /// `dependencies` without `entity`, if they name it.
 pub(crate) fn without_entity(
     dependencies: &RenderDependencies,
@@ -935,6 +961,7 @@ pub(crate) fn scroll_only(
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
     !changed(window, cx, &record.dependencies, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
@@ -1118,10 +1145,37 @@ pub(crate) fn owner_rerendered_only(
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
     !changed(window, cx, &record.dependencies, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
         && owner_change(window, cx, id, source.as_ref()) == OwnerChange::Rerendered
+}
+
+/// Whether the content of the uniform list `id`, whose layer holds
+/// `record`, is as it was but for how its rows may be handed to it: the
+/// view holding the list renders again for something it does not tell (see
+/// [`OwnerChange::Rerendered`]), or something its row renderer read as it
+/// rendered the rows changed ([`LayerRecord::handing`]). Either may hand the
+/// list other rows, which it renders again as they show; a row it renders
+/// as the same view as before is kept as it is (see
+/// `lists::keep_view_rows`).
+pub(crate) fn rows_handed_anew(
+    window: &Window,
+    cx: &App,
+    id: &GlobalElementId,
+    record: &LayerRecord,
+) -> bool {
+    let source = window.fast_layers.scrolls.source(id);
+    !changed(window, cx, &record.dependencies, source.as_ref())
+        && window.hovers_unchanged(&record.hovers)
+        && !nested_container_scrolled(window, id)
+        && !content_view_notified(window, id, record)
+        && match owner_change(window, cx, id, source.as_ref()) {
+            OwnerChange::Rerendered => true,
+            OwnerChange::Scrolled => changed(window, cx, &record.handing, source.as_ref()),
+            OwnerChange::Changed => false,
+        }
 }
 
 /// Whether any view drawn inside the scroll container `id` last frame, as a
