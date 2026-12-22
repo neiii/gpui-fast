@@ -690,8 +690,8 @@ pub(crate) struct MacWindowState {
     pub(crate) native_window: *mut AnyObject,
     /// The image the drag over this window carries, until it's dropped or leaves.
     pending_drop_image: Option<PendingDropImage>,
-    /// Held hidden by `defer_initial_window_show` until the launch callback
-    /// returns; `show_initial_windows` orders it and draws its first frame.
+    /// Held hidden by `defer_initial_window_show` until the turn after it is
+    /// made; `show_initial_window` orders it and draws its first frame.
     initial_show_pending: bool,
     pub(crate) native_view: NonNull<AnyObject>,
     pub(crate) fast_composition: crate::fast::composition::MacComposition,
@@ -1052,89 +1052,90 @@ pub(crate) struct MacWindow(
 
 thread_local! {
     static DEFER_INITIAL_SHOW: Cell<bool> = const { Cell::new(false) };
-    /// Set once the launch callback has returned, when nothing would show a
-    /// deferred window any more.
-    static LAUNCHED: Cell<bool> = const { Cell::new(false) };
-    static INITIAL_WINDOWS: std::cell::RefCell<Vec<(Weak<Mutex<MacWindowState>>, bool)>> =
-        Default::default();
 }
 
-/// Opt in during the application launch callback, before opening the first
-/// window. GPUI's callback must return (releasing its App borrow) before the
-/// fork orders and requests presentation of the synchronously built scene.
+/// Opt in before opening the first window, in the application launch callback.
+/// Windows opened from then until the first of them shows are held hidden, and
+/// each is ordered front with its first frame drawn, in one transaction, on the
+/// main-thread turn after it is made. `App::open_window` makes a window in a
+/// turn of its own, after the launch callback has returned, so the show follows
+/// the window rather than the callback. By that turn gpui has built and drawn
+/// the window's scene and released its App borrow.
 /// Untabbed normal windows only; hidden/popup/tabbed-window behavior is unchanged.
-/// Called after the launch callback has returned, it does nothing: only the launch
-/// path shows deferred windows, so a window deferred later would stay hidden.
 pub fn defer_initial_window_show() {
     assert!(
         crate::main_thread_marker().is_some(),
         "initial show requires main thread"
     );
-    if !LAUNCHED.with(Cell::get) {
-        DEFER_INITIAL_SHOW.with(|defer| defer.set(true));
-    }
+    DEFER_INITIAL_SHOW.with(|defer| defer.set(true));
 }
 
-/// Orders each window `defer_initial_window_show` held back and draws its first
-/// frame in the same `CATransaction`, so the window never appears empty.
-pub(crate) fn show_initial_windows() {
-    LAUNCHED.with(|launched| launched.set(true));
+/// Shows a window `defer_initial_window_show` holds back, on the next
+/// main-thread turn.
+fn show_next_turn(state: &Rc<Mutex<MacWindowState>>, focus: bool) {
+    let window = Rc::downgrade(state);
+    let executor = state.lock().foreground_executor.clone();
+    executor
+        .spawn(async move { show_initial_window(window, focus) })
+        .detach();
+}
+
+/// Orders a held window front and draws its first frame in the same
+/// `CATransaction`, so the window never appears empty.
+fn show_initial_window(window: Weak<Mutex<MacWindowState>>, focus: bool) {
     DEFER_INITIAL_SHOW.with(|defer| defer.set(false));
-    let windows = INITIAL_WINDOWS.with(|windows| mem::take(&mut *windows.borrow_mut()));
-    for (window, focus) in windows {
-        let Some(state) = window.upgrade() else {
-            continue;
-        };
-        let (native, callback) = {
-            let mut lock = state.lock();
-            if lock.closed.load(Ordering::Acquire) {
-                continue;
-            }
-            // The first frame presents with the transaction that orders the
-            // window, as `displayLayer:` frames do.
-            crate::fast::composition::set_presents_with_transaction(&mut lock, true);
-            (lock.native_window, lock.request_frame_callback.take())
-        };
-        // Own exactly this transaction. Never commit AppKit's implicit one.
-        // No state lock or App borrow may be held across AppKit callbacks.
-        unsafe {
-            let _: () = msg_send![class!(CATransaction), begin];
-            crate::launch_trace::phase("initial_transaction_begin");
-            crate::launch_trace::phase("orderFront_begin");
-            if focus {
-                let _: () = msg_send![native, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
-            } else {
-                let _: () = msg_send![native, orderFront: ptr::null_mut::<AnyObject>()];
-            }
-            crate::launch_trace::phase("orderFront_end");
+    let Some(state) = window.upgrade() else {
+        return;
+    };
+    let (native, callback) = {
+        let mut lock = state.lock();
+        if lock.closed.load(Ordering::Acquire) {
+            return;
         }
-        if let Some(mut callback) = callback {
-            callback(RequestFrameOptions::default());
-            state.lock().request_frame_callback = Some(callback);
+        // The first frame presents with the transaction that orders the
+        // window, as `displayLayer:` frames do.
+        crate::fast::composition::set_presents_with_transaction(&mut lock, true);
+        (lock.native_window, lock.request_frame_callback.take())
+    };
+    // Own exactly this transaction. Never commit AppKit's implicit one.
+    // No state lock or App borrow may be held across AppKit callbacks.
+    unsafe {
+        let _: () = msg_send![class!(CATransaction), begin];
+        crate::launch_trace::phase("initial_transaction_begin");
+        crate::launch_trace::phase("orderFront_begin");
+        if focus {
+            let _: () = msg_send![native, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+        } else {
+            let _: () = msg_send![native, orderFront: ptr::null_mut::<AnyObject>()];
         }
-        state.lock().initial_show_pending = false;
-        unsafe {
-            let _: () = msg_send![class!(CATransaction), commit];
-        }
-        crate::launch_trace::phase("initial_transaction_end");
-        let executor = {
-            let mut lock = state.lock();
-            crate::fast::composition::set_presents_with_transaction(&mut lock, false);
-            lock.foreground_executor.clone()
-        };
-        // The display link starts on the next main-thread turn. The state is
-        // an `Rc`, so it goes through the window's executor, not `DispatchQueue`.
-        executor
-            .spawn(async move {
-                if let Some(state) = window.upgrade() {
-                    let mut lock = state.lock();
-                    if !lock.closed.load(Ordering::Acquire) {
-                        lock.start_display_link();
-                    }
-                }
-            })
-            .detach();
+        crate::launch_trace::phase("orderFront_end");
     }
+    if let Some(mut callback) = callback {
+        callback(RequestFrameOptions::default());
+        state.lock().request_frame_callback = Some(callback);
+    }
+    state.lock().initial_show_pending = false;
+    unsafe {
+        let _: () = msg_send![class!(CATransaction), commit];
+    }
+    crate::launch_trace::phase("initial_transaction_end");
+    let executor = {
+        let mut lock = state.lock();
+        crate::fast::composition::set_presents_with_transaction(&mut lock, false);
+        lock.foreground_executor.clone()
+    };
+    // The display link starts on the next main-thread turn. The state is
+    // an `Rc`, so it goes through the window's executor, not `DispatchQueue`.
+    executor
+        .spawn(async move {
+            if let Some(state) = window.upgrade() {
+                let mut lock = state.lock();
+                if !lock.closed.load(Ordering::Acquire) {
+                    lock.start_display_link();
+                }
+            }
+        })
+        .detach();
 }
 
 impl MacWindow {
@@ -1535,9 +1536,7 @@ impl MacWindow {
             }
 
             if initial_show_pending {
-                INITIAL_WINDOWS.with(|windows| {
-                    windows.borrow_mut().push((Rc::downgrade(&window.0), focus));
-                });
+                show_next_turn(&window.0, focus);
             } else {
                 crate::launch_trace::phase("orderFront_begin");
                 if focus && show {
