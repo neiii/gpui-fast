@@ -1,12 +1,12 @@
 # gpui-fast-macos as crates.io publishes it, built from this branch's
-# crates/gpui_macos/src, so an app can replace the published crate with
+# crates/gpui_platform_macos/src, so an app can replace the published crate with
 # `[patch.crates-io]` and keep every other gpui-fast crate from crates.io.
-# Copied from the published 0.1.19 manifest; see PATCHES.md.
+# Copied from the published 0.1.23 manifest; see PATCHES.md.
 
 [package]
 edition = "2024"
 name = "gpui-fast-macos"
-version = "0.1.19"
+version = "0.1.23"
 authors = ["Longbridge"]
 build = false
 publish = false
@@ -15,9 +15,8 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "gpui_macos: GPUI with gpui-fast rendering and layout optimizations"
-homepage = "https://github.com/longbridge/gpui-fast"
-documentation = "https://docs.rs/gpui-fast-macos/0.1.19/gpui_macos/"
+description = "gpui_platform_macos: GPUI with gpui-fast rendering and layout optimizations"
+documentation = "https://docs.rs/gpui-fast-macos/0.1.23/gpui_platform_macos/"
 readme = "README.md"
 license = "Apache-2.0"
 repository = "https://github.com/longbridge/gpui-fast"
@@ -26,47 +25,44 @@ resolver = "2"
 [features]
 bench-support = [
     "gpui/bench-support",
-    "gpui_apple/bench-support",
+    "headless-renderer",
+    "gpui_platform_apple/bench-support",
 ]
 default = ["gpui/default"]
-font-kit = ["gpui_apple/font-kit"]
-runtime_shaders = ["gpui_apple/runtime_shaders"]
-screen-capture = [
-    "gpui/screen-capture",
-    "dep:objc2-core-media",
-    "dep:objc2-screen-capture-kit",
+font-kit = ["gpui_platform_apple/font-kit"]
+headless-renderer = [
+    "gpui/headless-renderer",
+    "gpui_platform_apple/headless-renderer",
 ]
+runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
 test-support = [
     "gpui/test-support",
-    "gpui_apple/test-support",
+    "headless-renderer",
+    "gpui_platform_apple/test-support",
 ]
 
 [lib]
-name = "gpui_macos"
-path = "../../crates/gpui_macos/src/gpui_macos.rs"
+name = "gpui_platform_macos"
+path = "../../crates/gpui_platform_macos/src/gpui_platform_macos.rs"
 doctest = false
 
 [dependencies.gpui]
-version = "^0.1.19"
+version = "^0.1.23"
 default-features = false
 package = "gpui-fast"
 
 [target.'cfg(target_os = "macos")'.dependencies.accesskit]
-version = "0.24.0"
+version = "0.25.2"
 features = ["enumn"]
 
 [target.'cfg(target_os = "macos")'.dependencies.accesskit_macos]
-version = "0.26.0"
+version = "0.27.3"
 
 [target.'cfg(target_os = "macos")'.dependencies.anyhow]
 version = "1.0.86"
 
 [target.'cfg(target_os = "macos")'.dependencies.block2]
 version = "0.6"
-
-[target.'cfg(target_os = "macos")'.dependencies.collections]
-version = "=0.3.14"
-package = "gpui-pre-collections"
 
 [target.'cfg(target_os = "macos")'.dependencies.core-foundation]
 version = "0.10"
@@ -95,13 +91,17 @@ version = "0.5"
 [target.'cfg(target_os = "macos")'.dependencies.futures]
 version = "0.3.34"
 
-[target.'cfg(target_os = "macos")'.dependencies.gpui_apple]
-version = "^0.1.19"
+[target.'cfg(target_os = "macos")'.dependencies.gpui_platform_apple]
+version = "^0.1.23"
 package = "gpui-fast-apple"
 
+[target.'cfg(target_os = "macos")'.dependencies.gpui_scheduler]
+version = "^0.1.23"
+package = "gpui-fast-scheduler"
+
 [target.'cfg(target_os = "macos")'.dependencies.gpui_util]
-version = "=0.3.14"
-package = "gpui-pre-util"
+version = "=0.3.0"
+package = "gpui_util"
 
 [target.'cfg(target_os = "macos")'.dependencies.image]
 version = "0.25.1"
@@ -169,6 +169,7 @@ features = [
     "NSWorkspace",
     "block2",
     "objc2-core-foundation",
+    "objc2-quartz-core",
     "objc2-uniform-type-identifiers",
 ]
 default-features = false
@@ -180,15 +181,6 @@ features = [
     "CGColor",
     "objc2",
 ]
-default-features = false
-
-[target.'cfg(target_os = "macos")'.dependencies.objc2-core-media]
-version = "0.3.2"
-features = [
-    "CMSampleBuffer",
-    "objc2-core-video",
-]
-optional = true
 default-features = false
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2-core-video]
@@ -228,31 +220,6 @@ features = [
 ]
 default-features = false
 
-[target.'cfg(target_os = "macos")'.dependencies.objc2-quartz-core]
-version = "0.3.2"
-features = [
-    "std",
-    "CALayer",
-    "CAMetalDisplayLink",
-    "CAMetalLayer",
-    "objc2-metal",
-]
-default-features = false
-
-[target.'cfg(target_os = "macos")'.dependencies.objc2-screen-capture-kit]
-version = "0.3.2"
-features = [
-    "block2",
-    "dispatch2",
-    "objc2-core-graphics",
-    "objc2-core-media",
-    "SCShareableContent",
-    "SCStream",
-    "std",
-]
-optional = true
-default-features = false
-
 [target.'cfg(target_os = "macos")'.dependencies.objc2-uniform-type-identifiers]
 version = "0.3"
 features = [
@@ -284,10 +251,6 @@ version = "0.12.1"
 [target.'cfg(target_os = "macos")'.dependencies.raw-window-handle]
 version = "0.6"
 
-[target.'cfg(target_os = "macos")'.dependencies.scheduler]
-version = "^0.1.19"
-package = "gpui-fast-scheduler"
-
 [target.'cfg(target_os = "macos")'.dependencies.semver]
 version = "1.0"
 features = ["serde"]
@@ -318,5 +281,4 @@ features = ["serde"]
 level = "allow"
 priority = 0
 
-# Its own workspace, not a member of gpui-fast's.
 [workspace]
