@@ -19,7 +19,7 @@ behaviour.
 relative to the published crate), and it has a `[workspace]` of its own. Cargo's
 generated header gives way to a comment saying what the file is. An app replaces the published crate
 with `[patch.crates-io] gpui-fast-macos = { git = …, rev = … }` and keeps every other
-gpui-fast crate from crates.io, so there is one copy of `gpui`. The published source
+gpui-fast crate from crates.io, so there is one copy of `gpui`. `faim/gpui-fast/Cargo.toml` is `gpui-fast`'s own published manifest with the same four changes, over `crates/gpui/src`, for the backport below; its `build.rs` is the crate's, naming `crates/gpui` as the directory gpui-fast-apple reads the shaders' types from. The published source
 matches `crates/gpui_platform_macos/src` at `v0.1.23` but for a comment line the release adds to
 the files gpui-fast changed.
 
@@ -47,6 +47,12 @@ None of the five ported patches does what native views do: they change launch or
 | 0005 | `defer_initial_window_show`: a window opened at launch stays hidden until its first frame is drawn, then is ordered front with that frame in one `CATransaction`. | The display link starts through the window's foreground executor, since the state is an `Rc` and can't cross `DispatchQueue`; that executor dispatches to the main queue too. Presents-with-transaction goes back off after the first frame, since 0002 isn't here to keep it on. The original shows the windows as the launch callback returns; here each held window shows on the main-thread turn after it is made, since `App::open_window` makes it after the callback. |
 | 0007 | The launch work `run` now does runs in its own autorelease pool, so a window the callback opens is freed when it closes. | `objc2::rc::autoreleasepool`. |
 | 0001 | Windows accept file URLs and browser URL and image drags, not only Finder's file list. | Rewritten for objc2: typed `NSString`s and raw `msg_send!`, as the surrounding code does. `public.png` and `public.tiff` stand in for `NSPasteboardTypePNG` and `NSPasteboardTypeTIFF`. Changed: image data is written when the drag is dropped, not when it enters (gpui gets the path it will have on entry), and a failed write ends the drag instead of submitting it. File promises are left out: gpui takes a drag's paths on entry, so a promise would be fulfilled on every hover, writing into a new temp directory each time. |
+
+## Backported
+
+`crates/gpui` carries one commit from a later gpui-fast release, as upstream wrote it. Drop it, and `faim/gpui-fast`, on the move to 0.1.24.
+
+- longbridge/gpui-fast#274 (691843f, in 0.1.24), *Decline a splice only when a copied offset changed*. Since #257 (0.1.22) a view isn't kept around a changed one when it, or anything nested in it, reads a scroll offset. A window that holds a list always reads one, so its root was built again with every change of any view, and a list's scroll layer, its content new each frame, was dropped 14 frames into a scroll. FAIM's counts gates caught both (neiii/faim-http#1777).
 
 ## Not ported
 
