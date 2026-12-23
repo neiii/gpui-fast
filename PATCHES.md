@@ -56,9 +56,10 @@ None of the five ported patches does what native views do: they change launch or
 
 ## Backported
 
-`crates/gpui` carries one commit from a later gpui-fast release, as upstream wrote it. Drop it on the move to 0.1.24.
+Two commits from a later gpui-fast release, as upstream wrote them. Drop both on the move to 0.1.24, and `faim/gpui-fast-windows` with the second.
 
 - longbridge/gpui-fast#274 (691843f, in 0.1.24), *Decline a splice only when a copied offset changed*. Since #257 (0.1.22) a view isn't kept around a changed one when it, or anything nested in it, reads a scroll offset. A window that holds a list always reads one, so its root was built again with every change of any view, and a list's scroll layer, its content new each frame, was dropped 14 frames into a scroll. FAIM's counts gates caught both (neiii/faim-http#1777).
+- longbridge/gpui-fast#268 (6b5c9c0, in 0.1.24), *windows: Avoid lost VSync wakeup when a window is not presentable*. Since zed-industries/gpui#358 (0.1.23) the VSync worker skips a window that can't be seen, without taking its request for a frame. A window asks for its first frame before it is shown, so its request stayed pending, and as only a new one wakes the worker, none ever did: FAIM's window stopped drawing after its first frame on Windows, until a pop-up's own request woke the worker or a resize painted (neiii/faim-http#1777). `faim/gpui-fast-windows` carries the crate as the other two are carried, its `build.rs` naming where the resources are.
 
 ## Not ported
 
