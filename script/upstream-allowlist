@@ -11,6 +11,7 @@
 crates/gpui_platform_macos/src/window.rs any # FAIM: NativeGPUI 0001, 0004 and 0005 ports, and prompt's hand-off to prompt.rs (PATCHES.md)
 crates/gpui_platform_macos/src/platform.rs any # FAIM: NativeGPUI 0003, 0004, 0005 and 0007 ports (PATCHES.md)
 crates/gpui_platform_macos/src/gpui_platform_macos.rs any # FAIM: the launch trace module and the exports of NativeGPUI 0004 and 0005 (PATCHES.md)
+crates/gpui_platform_macos/src/launch_queue.rs any # FAIM: the launch's main-thread tasks, run ahead of AppKit's loop (PATCHES.md)
 crates/gpui_platform_macos/src/launch_trace.rs any # FAIM: the opt-in launch trace (NativeGPUI 0004, PATCHES.md)
 crates/gpui_platform_macos/src/prompt.rs any # FAIM: which answers of a prompt the keys give (PATCHES.md)
 crates/gpui/src/text_system/font_face_info.rs any # FAIM: an sbix face's color glyphs come from its strike's offsets, through fast::sbix_images (PATCHES.md)

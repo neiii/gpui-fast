@@ -1070,6 +1070,12 @@ pub fn defer_initial_window_show() {
     DEFER_INITIAL_SHOW.with(|defer| defer.set(true));
 }
 
+/// Whether a window held back by `defer_initial_window_show` has yet to show: until the
+/// first of them does.
+pub(crate) fn initial_window_waits() -> bool {
+    DEFER_INITIAL_SHOW.with(Cell::get)
+}
+
 /// Shows a window `defer_initial_window_show` holds back, on the next
 /// main-thread turn.
 fn show_next_turn(state: &Rc<Mutex<MacWindowState>>, focus: bool) {

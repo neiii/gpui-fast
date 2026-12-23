@@ -9,6 +9,7 @@ mod display_link;
 mod events;
 mod fast;
 mod keyboard;
+mod launch_queue;
 mod launch_trace;
 mod pasteboard;
 mod prompt;

@@ -1,8 +1,8 @@
 use crate::{
-    AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
-    MacWindow, NSStringExt, events::key_to_menu_equivalent, main_thread_marker, ns_string,
-    pasteboard::Pasteboard, renderer, set_active_window_cursor_style,
-    system_notifications::NotificationCommand,
+    AppleActivity, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper, MacWindow,
+    NSStringExt, events::key_to_menu_equivalent, launch_queue::LaunchDispatcher,
+    main_thread_marker, ns_string, pasteboard::Pasteboard, renderer,
+    set_active_window_cursor_style, system_notifications::NotificationCommand,
 };
 use anyhow::{Context as _, anyhow};
 use block2::RcBlock;
@@ -215,7 +215,7 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
 impl MacPlatform {
     pub fn new(headless: bool) -> Self {
         let marker = main_thread_marker().expect("Mac platform not created on main thread");
-        let foreground_executor = ForegroundExecutor::new(Arc::new(AppleDispatcher::new()));
+        let foreground_executor = ForegroundExecutor::new(Arc::new(LaunchDispatcher::new()));
 
         #[cfg(feature = "font-kit")]
         let text_system = Arc::new(gpui_platform_apple::AppleTextSystem::new());
@@ -575,8 +575,10 @@ impl Platform for MacPlatform {
                 let callback = self.0.lock().finish_launching.take();
                 if let Some(callback) = callback {
                     crate::launch_trace::phase("app_callback_begin");
+                    crate::launch_queue::hold();
                     callback();
                     crate::launch_trace::phase("app_callback_end");
+                    crate::launch_queue::run_while(crate::window::initial_window_waits);
                 }
             });
             autoreleasepool(|_| {
