@@ -573,6 +573,28 @@ mod tests {
         assert!(!request.take());
     }
 
+    /// FAIM: a window asks for its first frame before it is shown, and neither that frame
+    /// nor a later one may be lost to the worker's having looked at it while hidden.
+    #[test]
+    fn a_request_made_while_hidden_is_served_once_shown() {
+        let wake = Arc::new(FrameWake::default());
+        let request = FrameRequest::new(wake.clone());
+        request.start();
+        assert!(wake.wait(&AtomicBool::new(false), true));
+        // What the worker does with a window it can't present to.
+        request.discard();
+        assert!(!*wake.pending.lock());
+
+        // What the window's becoming visible does.
+        request.resume_deferred();
+        assert!(*wake.pending.lock(), "showing it wakes the worker");
+        assert!(wake.wait(&AtomicBool::new(false), true));
+        assert!(request.take(), "the first frame is served");
+
+        request.request();
+        assert!(*wake.pending.lock(), "and so is the next");
+    }
+
     #[test]
     fn take_delivers_deferred_request_once_presentable() {
         let wake = Arc::new(FrameWake::default());
