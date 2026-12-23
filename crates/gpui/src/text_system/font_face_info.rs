@@ -49,7 +49,8 @@ impl FontFaceInfo {
             return Self::default();
         };
         let colr = face.raw_face().table(Tag::from_bytes(b"COLR"));
-        Self::from_face(&face, colr, support)
+        let sbix = face.raw_face().table(Tag::from_bytes(b"sbix"));
+        Self::from_face(&face, colr, sbix, support)
     }
 
     /// Reads a face from its individual tables, for text systems that expose tables rather
@@ -89,19 +90,24 @@ impl FontFaceInfo {
         }) else {
             return Self::default();
         };
-        Self::from_face(&face, bytes(&colr), support)
+        Self::from_face(&face, bytes(&colr), bytes(&sbix), support)
     }
 
-    /// `colr` is the face's `COLR` table, which a face read with `Face::from_raw_tables` doesn't
-    /// give access to.
-    fn from_face(face: &Face, colr: Option<&[u8]>, support: ColorGlyphSupport) -> Self {
+    /// `colr` and `sbix` are the face's tables of those names, which a face read with
+    /// `Face::from_raw_tables` doesn't give access to.
+    fn from_face(
+        face: &Face,
+        colr: Option<&[u8]>,
+        sbix: Option<&[u8]>,
+        support: ColorGlyphSupport,
+    ) -> Self {
         let fallback_class = if face.is_monospaced() {
             FallbackFontClass::Monospace
         } else {
             FallbackFontClass::Proportional
         };
         Self {
-            color_glyphs: color_glyphs(face, colr, support),
+            color_glyphs: color_glyphs(face, colr, sbix, support),
             fallback_class,
         }
     }
@@ -120,7 +126,12 @@ impl FontFaceInfo {
 }
 
 /// The glyphs of `face` the rasterizer draws in color, in ascending order.
-fn color_glyphs(face: &Face, colr_table: Option<&[u8]>, support: ColorGlyphSupport) -> Box<[u16]> {
+fn color_glyphs(
+    face: &Face,
+    colr_table: Option<&[u8]>,
+    sbix_table: Option<&[u8]>,
+    support: ColorGlyphSupport,
+) -> Box<[u16]> {
     let ColorGlyphSupport { colr, bitmaps } = support;
     let tables = face.tables();
     let has_color_images = match bitmaps {
@@ -142,11 +153,18 @@ fn color_glyphs(face: &Face, colr_table: Option<&[u8]>, support: ColorGlyphSuppo
         ColrSupport::Layers => colr_layer_glyphs.binary_search(&glyph_id.0).is_ok(),
         ColrSupport::LayersAndPaintGraphs => face.is_color_glyph(glyph_id),
     };
-    let has_color_image = |glyph_id| {
-        has_color_images
-            && face
-                .glyph_raster_image(glyph_id, u16::MAX)
-                .is_some_and(|image| is_color_image(image.format))
+    // fast: from the strike's offsets where they say it, not each image's header.
+    let sbix_images = sbix_table
+        .filter(|_| has_color_images && tables.cbdt.is_none())
+        .and_then(|sbix| crate::fast::sbix_images::color_images(sbix, face.number_of_glyphs()));
+    let has_color_image = |glyph_id: ttf_parser::GlyphId| match &sbix_images {
+        Some(images) => images.binary_search(&glyph_id.0).is_ok(),
+        None => {
+            has_color_images
+                && face
+                    .glyph_raster_image(glyph_id, u16::MAX)
+                    .is_some_and(|image| is_color_image(image.format))
+        }
     };
     (0..face.number_of_glyphs())
         .map(ttf_parser::GlyphId)

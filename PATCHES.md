@@ -19,7 +19,7 @@ behaviour.
 relative to the published crate), and it has a `[workspace]` of its own. Cargo's
 generated header gives way to a comment saying what the file is. An app replaces the published crate
 with `[patch.crates-io] gpui-fast-macos = { git = …, rev = … }` and keeps every other
-gpui-fast crate from crates.io, so there is one copy of `gpui`. `faim/gpui-fast/Cargo.toml` is `gpui-fast`'s own published manifest with the same four changes, over `crates/gpui/src`, for the backport below; its `build.rs` is the crate's, naming `crates/gpui` as the directory gpui-fast-apple reads the shaders' types from. The published source
+gpui-fast crate from crates.io, so there is one copy of `gpui`. `faim/gpui-fast/Cargo.toml` is `gpui-fast`'s own published manifest with the same four changes, over `crates/gpui/src`, for the emoji patch and the backport below; its `build.rs` is the crate's, naming `crates/gpui` as the directory gpui-fast-apple reads the shaders' types from. The published source
 matches `crates/gpui_platform_macos/src` at `v0.1.23` but for a comment line the release adds to
 the files gpui-fast changed.
 
@@ -52,9 +52,11 @@ None of the five ported patches does what native views do: they change launch or
 
 - **A prompt's keys never give its destructive answer** (neiii/faim-http#1777; `src/prompt.rs`, which `MacWindow::prompt` calls). `NSAlert` gives a first button titled Cancel Esc instead of Return, so the alert had no default button, and gpui put the starting focus on the last answer that isn't a cancel: in FAIM's *Restart Daemon…* Return did nothing and Space restarted the daemon. gpui's `PromptButton` can't say which answer destroys, so the order does, as on Windows, whose task dialog starts on its first button: the first answer takes Return and the starting focus, and the answer marked a cancel, or titled Cancel, takes Esc. When they are the same button, which holds one key equivalent, a button of no size takes Esc and presses it. gpui moved the focus so that Space could reach Don't Save in Save / Don't Save / Cancel; there Tab reaches it, with Keyboard navigation on. Not upstream in 0.1.24 either.
 
+- **The first emoji doesn't read the whole emoji font** (neiii/faim-http#1777; `crates/gpui/src/fast/sbix_images.rs`, which `text_system/font_face_info.rs` calls). Since zed#67539 (0.1.22) a face's color glyphs are found when the face is first used, by asking for every glyph's image. In Apple Color Emoji that touches pages across 190 MB: with a cold disk cache, laying out the first emoji took 1.2 to 2.3 s on the UI thread in the macOS 27 VM, where 0.1.19 took 16 to 160 ms. The glyphs with an image are read from the largest strike's offsets instead, which takes 19 to 86 ms there. It also counts Apple's 108 `flip` images, emoji mirrored from another glyph, as in color, as 0.1.19 did; ttf-parser doesn't read that type. The same in 0.1.24.
+
 ## Backported
 
-`crates/gpui` carries one commit from a later gpui-fast release, as upstream wrote it. Drop it, and `faim/gpui-fast`, on the move to 0.1.24.
+`crates/gpui` carries one commit from a later gpui-fast release, as upstream wrote it. Drop it on the move to 0.1.24.
 
 - longbridge/gpui-fast#274 (691843f, in 0.1.24), *Decline a splice only when a copied offset changed*. Since #257 (0.1.22) a view isn't kept around a changed one when it, or anything nested in it, reads a scroll offset. A window that holds a list always reads one, so its root was built again with every change of any view, and a list's scroll layer, its content new each frame, was dropped 14 frames into a scroll. FAIM's counts gates caught both (neiii/faim-http#1777).
 

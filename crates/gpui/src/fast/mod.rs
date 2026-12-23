@@ -48,6 +48,7 @@ pub(crate) mod press;
 pub(crate) mod retained;
 pub(crate) mod rounded_clip;
 pub(crate) mod rounded_clip_scene;
+pub(crate) mod sbix_images;
 pub(crate) mod scene;
 pub(crate) mod splice;
 pub(crate) mod stats;
