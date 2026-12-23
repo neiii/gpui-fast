@@ -11,6 +11,7 @@ mod fast;
 mod keyboard;
 mod launch_trace;
 mod pasteboard;
+mod prompt;
 mod quick_look;
 mod system_notifications;
 

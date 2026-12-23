@@ -1973,18 +1973,6 @@ impl PlatformWindow for MacWindow {
         detail: Option<&str>,
         answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>> {
-        // NSAlert's first button keeps Return and Cancel keeps Escape, but the keyboard
-        // focus (and therefore Space) defaults to Cancel, leaving the middle button of
-        // prompts like "Save / Don't Save / Cancel" unreachable from the keyboard. Move
-        // the initial focus onto the last non-cancel, non-default button instead.
-        let initial_focus_ix = answers
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, label)| !label.is_cancel())
-            .map(|(ix, _)| ix)
-            .filter(|&ix| ix > 0);
-
         let alert = NSAlert::new(self.1);
         alert.setAlertStyle(match level {
             PromptLevel::Critical => NSAlertStyle::Critical,
@@ -1999,25 +1987,7 @@ impl PlatformWindow for MacWindow {
             alert.setInformativeText(detail_text.as_ref());
         }
 
-        let mut initial_focus_button: Option<Retained<NSButton>> = None;
-        for (ix, answer) in answers.iter().enumerate() {
-            let title = NSString::from_str(answer.label());
-            let button = alert.addButtonWithTitle(&title);
-            button.setTag(ix as NSInteger);
-
-            if answer.is_cancel() {
-                if let Some(key) = core::char::from_u32(crate::events::ESCAPE_KEY as u32) {
-                    let key = NSString::from_str(&key.to_string());
-                    button.setKeyEquivalent(&key);
-                }
-            } else if Some(ix) == initial_focus_ix {
-                initial_focus_button = Some(button);
-            }
-        }
-
-        if let Some(button) = initial_focus_button {
-            alert.window().setInitialFirstResponder(Some(&button));
-        }
+        crate::prompt::add_answers(&alert, answers, self.1);
 
         let (done_tx, done_rx) = oneshot::channel();
         let done_tx = Cell::new(Some(done_tx));

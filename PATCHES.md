@@ -48,6 +48,10 @@ None of the five ported patches does what native views do: they change launch or
 | 0007 | The launch work `run` now does runs in its own autorelease pool, so a window the callback opens is freed when it closes. | `objc2::rc::autoreleasepool`. |
 | 0001 | Windows accept file URLs and browser URL and image drags, not only Finder's file list. | Rewritten for objc2: typed `NSString`s and raw `msg_send!`, as the surrounding code does. `public.png` and `public.tiff` stand in for `NSPasteboardTypePNG` and `NSPasteboardTypeTIFF`. Changed: image data is written when the drag is dropped, not when it enters (gpui gets the path it will have on entry), and a failed write ends the drag instead of submitting it. File promises are left out: gpui takes a drag's paths on entry, so a promise would be fulfilled on every hover, writing into a new temp directory each time. |
 
+## FAIM's own
+
+- **A prompt's keys never give its destructive answer** (neiii/faim-http#1777; `src/prompt.rs`, which `MacWindow::prompt` calls). `NSAlert` gives a first button titled Cancel Esc instead of Return, so the alert had no default button, and gpui put the starting focus on the last answer that isn't a cancel: in FAIM's *Restart Daemon…* Return did nothing and Space restarted the daemon. gpui's `PromptButton` can't say which answer destroys, so the order does, as on Windows, whose task dialog starts on its first button: the first answer takes Return and the starting focus, and the answer marked a cancel, or titled Cancel, takes Esc. When they are the same button, which holds one key equivalent, a button of no size takes Esc and presses it. gpui moved the focus so that Space could reach Don't Save in Save / Don't Save / Cancel; there Tab reaches it, with Keyboard navigation on. Not upstream in 0.1.24 either.
+
 ## Backported
 
 `crates/gpui` carries one commit from a later gpui-fast release, as upstream wrote it. Drop it, and `faim/gpui-fast`, on the move to 0.1.24.
@@ -74,6 +78,8 @@ cua with a probe window that logs drops (FAIM's `gui/crates/faim-gui-macos/vm/`)
 Safari link arrived as its URL, a Safari image hovered over the window wrote nothing
 and dropped on it was written as a valid PNG, and a Finder file arrived as its path.
 
+On v0.1.23, in the same VM: FAIM's *Restart Daemon…*, *Remove the capture extension?* and *Move to Applications* alerts, answered by key events posted to the desktop. Return, Space and Esc each cancelled the first two, and Return and Space moved the app while Esc declined. On the 0.1.19 branch Return left *Restart Daemon…* up and Space restarted the daemon.
+
 ## Updating
 
 Rebase onto the gpui-fast release FAIM moves to and keep these commits. Then copy that
@@ -82,4 +88,4 @@ release's published `gpui-fast-macos/Cargo.toml` (in `~/.cargo/registry/src/*/`)
 published `src/` still matches `crates/gpui_platform_macos/src` at the release tag apart from
 licence headers.
 
-`script/upstream-allowlist` starts with one line for each of the four `gpui_platform_macos` files the ports change, ahead of gpui-fast's own entries for `window.rs` and `platform.rs`, since the first matching line applies. gpui-fast's CI runs `script/check-upstream` first, which allows a file imported from zed only small hooks into `fast/` modules, and its Rustfmt and Clippy steps run only once that passes. The ports change those files in place, so without the lines the check fails and the lint steps never run. Keep the lines when rebasing; a file a later port changes gets its own. `faim-0.1.17` never ran this CI, which runs only on pull requests and pushes to `main`.
+`script/upstream-allowlist` starts with one line for each of the five `gpui_platform_macos` files the ports change, ahead of gpui-fast's own entries for `window.rs` and `platform.rs`, since the first matching line applies. gpui-fast's CI runs `script/check-upstream` first, which allows a file imported from zed only small hooks into `fast/` modules, and its Rustfmt and Clippy steps run only once that passes. The ports change those files in place, so without the lines the check fails and the lint steps never run. Keep the lines when rebasing; a file a later port changes gets its own. `faim-0.1.17` never ran this CI, which runs only on pull requests and pushes to `main`.
